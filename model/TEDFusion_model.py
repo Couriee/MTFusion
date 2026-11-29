@@ -63,14 +63,22 @@ def hyperbolic_norm(x, c=1.0):
     return (2 / sqrt_c) * torch.atanh(sqrt_c * x.norm(dim=-1))
 
 
-def poincare_loss(translated, anchor, c):
-    """Mean distance per image; all scales receive constant, equal weight.
+HYPERBOLIC_LOSS_MODES = ("equal", "legacy_exp")
 
-    A learned radial weight can approach zero by increasing the very distance
-    being penalized. Keeping the distance unweighted removes that escape route.
-    This deliberately changes the previous exponential-weighted objective.
-    """
-    return poincare_distance(translated, anchor, c).mean(dim=1)
+
+def poincare_loss(translated, anchor, c, *, mode="equal"):
+    """Return one spatially averaged distance per image and scale."""
+    distance = poincare_distance(translated, anchor, c).mean(dim=1)
+    if mode == "equal":
+        return distance
+    if mode != "legacy_exp":
+        raise ValueError(f"Unknown hyperbolic loss mode: {mode!r}")
+
+    # Reproduce a3afccf; both radii contribute gradients through the weight.
+    image_norm = hyperbolic_norm(translated, c).mean(dim=1)
+    anchor_norm = hyperbolic_norm(anchor, c).squeeze(1)
+    weight = torch.exp(-(image_norm - anchor_norm).abs() / 0.5)
+    return weight * distance
 
 
 def shared_text_anchor(condition, guidance_levels):
@@ -112,7 +120,7 @@ class FeatureWiseAffine(nn.Module):
         gamma, _ = self.MLP(condition).chunk(2, dim=-1)
         return self.text_proj(gamma)
 
-    def forward(self, x, anchor, curvature, *, measure_distance=True):
+    def forward(self, x, anchor, curvature, *, measure_distance=True, loss_mode="equal"):
         batch, channels, height, width = x.shape
         patches = x.permute(0, 2, 3, 1).reshape(batch, height * width, channels)
         image = exp_map(self.image_proj(patches).to(dtype=anchor.dtype), curvature)
@@ -120,7 +128,9 @@ class FeatureWiseAffine(nn.Module):
         # Padding both arguments to the widest scale gives the same geometry.
         anchor = F.pad(anchor, (0, channels - anchor.shape[-1]))
         translated = mobius_translation(image, anchor, curvature)
-        distance = poincare_loss(translated, anchor, curvature) if measure_distance else None
+        distance = None
+        if measure_distance:
+            distance = poincare_loss(translated, anchor, curvature, mode=loss_mode)
         enhanced = log_map(translated, curvature).reshape(batch, height, width, channels)
         return enhanced.permute(0, 3, 1, 2).to(dtype=x.dtype), distance
 
@@ -195,6 +205,8 @@ class PatchFlattener1(nn.Module):
 class _FusionForwardMixin:
     """Shared attribute and image paths without changing checkpoint parameters."""
 
+    hyperbolic_loss_mode = "equal"
+
     def _attribute_parts(self, inp_img_A, feature):
         batch = inp_img_A.shape[0]
         if feature.ndim == 1 and batch == 1:
@@ -207,6 +219,7 @@ class _FusionForwardMixin:
         return tuple(projection(part) for projection, part in zip(projections, feature.chunk(4, dim=1)))
 
     def _decode_images(self, inp_img_A, inp_img_B, condition, *, measure_distance):
+        guidance_options = dict(measure_distance=measure_distance, loss_mode=self.hyperbolic_loss_mode)
         anchor, curvature = shared_text_anchor(condition, (
             self.prompt_guidance_1, self.prompt_guidance_2,
             self.prompt_guidance_3, self.prompt_guidance_4,
@@ -221,13 +234,13 @@ class _FusionForwardMixin:
 
         x4 = self.feature_fusion_4(x4_A, x4_B)
         x4, distance4 = self.prompt_guidance_4(
-            x4, anchor, curvature, measure_distance=measure_distance
+            x4, anchor, curvature, **guidance_options
         )
         outd4 = self.decoder_level4(x4)
 
         inp3 = self.up4_3(outd4)
         inp3, distance3 = self.prompt_guidance_3(
-            inp3, anchor, curvature, measure_distance=measure_distance
+            inp3, anchor, curvature, **guidance_options
         )
         x3 = self.feature_fusion_3(x3_A, x3_B)
         inp31 = self.reduce_chan_level3(torch.cat([inp3, x3], 1))
@@ -235,7 +248,7 @@ class _FusionForwardMixin:
 
         inp2 = self.up3_2(outd31)
         inp2, distance2 = self.prompt_guidance_2(
-            inp2, anchor, curvature, measure_distance=measure_distance
+            inp2, anchor, curvature, **guidance_options
         )
         x2 = self.feature_fusion_2(x2_A, x2_B)
         inp21 = torch.cat([x2, self.up3_2(x3)], 1)
@@ -244,7 +257,7 @@ class _FusionForwardMixin:
 
         inp1 = self.up2_1(outd22)
         inp1, distance1 = self.prompt_guidance_1(
-            inp1, anchor, curvature, measure_distance=measure_distance
+            inp1, anchor, curvature, **guidance_options
         )
         x1 = self.feature_fusion_1(x1_A, x1_B)
         inp11 = torch.cat([x1, self.up2_1(x2)], 1)
@@ -255,7 +268,7 @@ class _FusionForwardMixin:
 
         distance_all = None
         if measure_distance:
-            # Equal weights sum to one and cannot be shrunk by feature radii.
+            # Average per-scale losses over samples and scales.
             distance_all = torch.stack((distance1, distance2, distance3, distance4)).mean()
         return outd1, distance_all
 

@@ -10,12 +10,14 @@ from numbers import Integral, Real
 
 
 _NEW_EXPERIMENT = "Use --weights to start a new experiment."
-EXPERIMENT_PROTOCOL_VERSION = 2
+EXPERIMENT_PROTOCOL_VERSION = 3
 
 
 def validate_resume_protocol(checkpoint):
     """An optimizer resume must not silently switch training/evaluation targets."""
-    if checkpoint.get("experiment_protocol_version") != EXPERIMENT_PROTOCOL_VERSION:
+    # Protocol 2 has implicit equal weighting. Older programs must not
+    # accept a protocol 3 checkpoint and silently change its objective.
+    if checkpoint.get("experiment_protocol_version") not in (2, EXPERIMENT_PROTOCOL_VERSION):
         _fail("Checkpoint predates the unified TIAM, distance loss and full-image validation protocol.")
 
 

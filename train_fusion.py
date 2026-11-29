@@ -10,7 +10,7 @@ from data.prompt_dataset import PromptDataSet
 from data.simple_dataset import SimpleDataSet
  
 from model.TEDFusion_model import TEDFusion as create_model
-from model.TEDFusion_model import validate_curvature
+from model.TEDFusion_model import HYPERBOLIC_LOSS_MODES, validate_curvature
 from scripts.utils import read_data, train_one_epoch, evaluate, create_lr_scheduler
 from scripts.training_state import (
     resolve_training_mode, make_schedule_plan, resolve_schedule_plan,
@@ -103,6 +103,8 @@ def main(args):
     checkpoint_args = None
     initial_weights = None
     curvature = getattr(args, "curvature", None)
+    requested_loss_mode = getattr(args, "hyperbolic_loss_mode", None)
+    args.hyperbolic_loss_mode = "equal" if requested_loss_mode is None else requested_loss_mode
     if args.resume and args.weights:
         raise ValueError("--resume and --weights cannot be combined.")
     if args.resume:
@@ -134,6 +136,10 @@ def main(args):
             raise ValueError("Resume checkpoint has incomplete loader settings. Use --weights for a new experiment.")
         saved_args = vars(checkpoint_args) if not isinstance(checkpoint_args, dict) else checkpoint_args
         saved_args = saved_args or {}
+        saved_loss_mode = saved_args.get("hyperbolic_loss_mode", "equal")
+        if requested_loss_mode is not None and requested_loss_mode != saved_loss_mode:
+            raise ValueError("--resume cannot change the hyperbolic loss mode. Use --weights for a new experiment.")
+        args.hyperbolic_loss_mode = saved_loss_mode
         saved_cap = saved_args.get("max_val_samples", 0)
         if args.max_val_samples is not None and args.max_val_samples != saved_cap:
             raise ValueError("--resume requires the original validation sample cap. Use --weights for a new experiment.")
@@ -158,6 +164,9 @@ def main(args):
         args.samples_per_epoch = 800 if args.samples_per_epoch is None else args.samples_per_epoch
         args.max_val_samples = 0 if args.max_val_samples is None else args.max_val_samples
         args.grad_clip_norm = 1.0 if args.grad_clip_norm is None else args.grad_clip_norm
+    if args.hyperbolic_loss_mode not in HYPERBOLIC_LOSS_MODES:
+        raise ValueError(f"Unknown hyperbolic loss mode: {args.hyperbolic_loss_mode!r}")
+    print(f"Hyperbolic loss mode: {args.hyperbolic_loss_mode}")
     for name in ("low_light_path", "over_exposure_path", "ir_low_contrast_path", "ir_noise_path"):
         if getattr(args, name) is None:
             setattr(args, name, "./dataset/train_MSRS")
@@ -285,6 +294,7 @@ def main(args):
     model_clip, _ = clip.load("ViT-B/32", device=device, download_root=os.path.dirname(os.path.realpath(__file__)))
 
     model = create_model(model_clip, curvature=args.curvature).to(device)
+    model.hyperbolic_loss_mode = args.hyperbolic_loss_mode
 
     for param in model.model_clip.parameters():
         param.requires_grad = False
@@ -445,6 +455,8 @@ if __name__ == '__main__':
                         help='validation cap (fresh default: 0=all; positive: balanced coverage across tasks)')
     parser.add_argument('--curvature', type=float, default=None,
                         help='fixed TIAM curvature (defaults to the checkpoint value or 1.0)')
+    parser.add_argument('--hyperbolic-loss-mode', choices=HYPERBOLIC_LOSS_MODES, default=None,
+                        help='distance weighting (fresh default: equal; resume: restore saved mode)')
 
     parser.add_argument('--dataset_path', type=str, default=None,
                         help='set one dataset root for all four task slots')
