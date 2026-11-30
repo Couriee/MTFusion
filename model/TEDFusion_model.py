@@ -219,11 +219,15 @@ class _FusionForwardMixin:
         return tuple(projection(part) for projection, part in zip(projections, feature.chunk(4, dim=1)))
 
     def _decode_images(self, inp_img_A, inp_img_B, condition, *, measure_distance):
-        guidance_options = dict(measure_distance=measure_distance, loss_mode=self.hyperbolic_loss_mode)
-        anchor, curvature = shared_text_anchor(condition, (
-            self.prompt_guidance_1, self.prompt_guidance_2,
-            self.prompt_guidance_3, self.prompt_guidance_4,
-        ))
+        use_tiam = condition is not None
+        if use_tiam:
+            guidance_options = dict(measure_distance=measure_distance, loss_mode=self.hyperbolic_loss_mode)
+            anchor, curvature = shared_text_anchor(condition, (
+                self.prompt_guidance_1, self.prompt_guidance_2,
+                self.prompt_guidance_3, self.prompt_guidance_4,
+            ))
+        elif measure_distance:
+            raise ValueError("TIAM distance requires an active TIAM condition.")
         self.isss += 1
 
         x4_A, x3_A, x2_A, x1_A = self.encoder_A(inp_img_A)
@@ -233,32 +237,36 @@ class _FusionForwardMixin:
         x4_A, x4_B = self.cross_attention(x4_A, x4_B)
 
         x4 = self.feature_fusion_4(x4_A, x4_B)
-        x4, distance4 = self.prompt_guidance_4(
-            x4, anchor, curvature, **guidance_options
-        )
+        if use_tiam:
+            x4, distance4 = self.prompt_guidance_4(
+                x4, anchor, curvature, **guidance_options
+            )
         outd4 = self.decoder_level4(x4)
 
         inp3 = self.up4_3(outd4)
-        inp3, distance3 = self.prompt_guidance_3(
-            inp3, anchor, curvature, **guidance_options
-        )
+        if use_tiam:
+            inp3, distance3 = self.prompt_guidance_3(
+                inp3, anchor, curvature, **guidance_options
+            )
         x3 = self.feature_fusion_3(x3_A, x3_B)
         inp31 = self.reduce_chan_level3(torch.cat([inp3, x3], 1))
         outd31 = self.decoder_level3(inp31)
 
         inp2 = self.up3_2(outd31)
-        inp2, distance2 = self.prompt_guidance_2(
-            inp2, anchor, curvature, **guidance_options
-        )
+        if use_tiam:
+            inp2, distance2 = self.prompt_guidance_2(
+                inp2, anchor, curvature, **guidance_options
+            )
         x2 = self.feature_fusion_2(x2_A, x2_B)
         inp21 = torch.cat([x2, self.up3_2(x3)], 1)
         inp22 = self.reduce_chan_level2(torch.cat([inp21, x2, inp2], 1))
         outd22 = self.decoder_level2(inp22)
 
         inp1 = self.up2_1(outd22)
-        inp1, distance1 = self.prompt_guidance_1(
-            inp1, anchor, curvature, **guidance_options
-        )
+        if use_tiam:
+            inp1, distance1 = self.prompt_guidance_1(
+                inp1, anchor, curvature, **guidance_options
+            )
         x1 = self.feature_fusion_1(x1_A, x1_B)
         inp11 = torch.cat([x1, self.up2_1(x2)], 1)
         inp12 = torch.cat([x1, inp11, self.up2_1_2(inp21)], 1)
@@ -563,7 +571,12 @@ class TEDFusion1(_FusionForwardMixin, nn.Module):
         self.all_samples = []
         self.sample_names = []
 
-    def forward(self, inp_img_A, inp_img_B, feature):
+    def forward(self, inp_img_A, inp_img_B, feature=None, *, tiam_mode="full"):
+        if tiam_mode == "off":
+            image, _ = self._decode_images(inp_img_A, inp_img_B, None, measure_distance=False)
+            return image
+        if tiam_mode != "full":
+            raise ValueError(f"Unknown inference TIAM mode: {tiam_mode!r}")
         return self.forward_inference(inp_img_A, inp_img_B, feature)
 
     @torch.no_grad()

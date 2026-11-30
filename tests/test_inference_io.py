@@ -41,10 +41,11 @@ def load_inference_functions(model):
 
 
 class EchoModel(torch.nn.Module):
-    def forward(self, visible, infrared, attributes):
+    def forward(self, visible, infrared, attributes, *, tiam_mode):
         self.visible = visible.detach().clone()
         self.infrared = infrared.detach().clone()
-        self.attributes = attributes.detach().clone()
+        self.attributes = None if attributes is None else attributes.detach().clone()
+        self.tiam_mode = tiam_mode
         return visible
 
 
@@ -112,7 +113,8 @@ class InferenceIOTests(unittest.TestCase):
             Image.fromarray(pixels).save(root / "Visible" / "scene.png")
             Image.fromarray(pixels).save(root / "Infrared" / "scene.png")
             args = SimpleNamespace(dataset_path=str(root), save_path=str(root / "output"),
-                                   device="cpu", weights_path="unused.pth", curvature=None)
+                                   device="cpu", weights_path="unused.pth", curvature=None,
+                                   tiam_mode="full")
             with patch.object(torch, "load", return_value={"model": {}, "curvature": 1.0}):
                 with redirect_stdout(io.StringIO()):
                     tools["main"](args)
@@ -126,6 +128,26 @@ class InferenceIOTests(unittest.TestCase):
         torch.testing.assert_close(model.attributes[:, 3], tools["calculate_contrast"](original))
         torch.testing.assert_close(model.visible[..., :17, :29], original)
         np.testing.assert_array_equal(decoded[..., ::-1], pixels)
+
+    def test_entry_point_defaults_to_off_without_extracting_attributes(self):
+        model = EchoModel()
+        tools = load_inference_functions(model)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for side in ("Visible", "Infrared"):
+                (root / side).mkdir()
+                Image.new("RGB", (29, 17)).save(root / side / "scene.png")
+            args = SimpleNamespace(dataset_path=str(root), save_path=str(root / "output"),
+                                   device="cpu", weights_path="unused.pth", curvature=None)
+            with (
+                patch.object(torch, "load", return_value={"model": {}}),
+                patch.dict(tools, _extract_pair_attributes=lambda *_: self.fail("computed attributes in off mode")),
+                redirect_stdout(io.StringIO()),
+            ):
+                tools["main"](args)
+            self.assertTrue((root / "output" / "scene.png").is_file())
+        self.assertEqual(model.tiam_mode, "off")
+        self.assertIsNone(model.attributes)
 
     def test_entry_point_rejects_original_size_mismatch_before_tensor_conversion(self):
         tools = load_inference_functions(EchoModel())

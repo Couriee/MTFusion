@@ -30,8 +30,37 @@ def set_seed_thread(seed):
     torch.manual_seed(seed)
     torch.cuda.manual_seed(seed)
 
+def _extract_pair_attributes(vi, ir):
+    # Match training and model(vi, ir, feature): visible first, infrared second.
+    h1, s1, v1 = mergy_RGB_to_HSV(vi)
+    s_avg1 = s1.mean(axis=(1, 2))
+    v_avg1 = v1.mean(axis=(1, 2))
+    texture_complexity1 = _texture_complexity(vi, (0.6, 0.4))
+    contrast1 = calculate_contrast(vi.detach()).cpu().numpy()
+
+    h2, s2, v2 = mergy_RGB_to_HSV(ir)
+    s_avg2 = s2.mean(axis=(1, 2))
+    v_avg2 = v2.mean(axis=(1, 2))
+    texture_complexity2 = _texture_complexity(ir, (0.7, 0.3))
+    contrast2 = calculate_contrast(ir.detach()).cpu().numpy()
+
+    feature = torch.as_tensor(
+        np.stack([
+            s_avg1, v_avg1, texture_complexity1, contrast1,
+            s_avg2, v_avg2, texture_complexity2, contrast2,
+        ], axis=1).astype(np.float32),
+        dtype=torch.float32, device=vi.device,
+    )
+    return feature
+
+
 def main(args):
     # set_seed_thread(200)
+
+    tiam_mode = getattr(args, "tiam_mode", "off")
+    if tiam_mode not in ("off", "full"):
+        raise ValueError(f"Unknown inference TIAM mode: {tiam_mode!r}")
+    print(f"Inference TIAM: {tiam_mode}")
 
     root_path = args.dataset_path
     save_path = args.save_path
@@ -108,32 +137,13 @@ def main(args):
                 tuple(vi.shape), tuple(ir.shape)
             ))
 
-        # Match training and model(vi, ir, feature): visible first, infrared second.
-        h1, s1, v1 = mergy_RGB_to_HSV(vi)
-        s_avg1 = s1.mean(axis=(1, 2))
-        v_avg1 = v1.mean(axis=(1, 2))
-        texture_complexity1 = _texture_complexity(vi, (0.6, 0.4))
-        contrast1 = calculate_contrast(vi.detach()).cpu().numpy()
-
-        h2, s2, v2 = mergy_RGB_to_HSV(ir)
-        s_avg2 = s2.mean(axis=(1, 2))
-        v_avg2 = v2.mean(axis=(1, 2))
-        texture_complexity2 = _texture_complexity(ir, (0.7, 0.3))
-        contrast2 = calculate_contrast(ir.detach()).cpu().numpy()
-
-        feature = torch.as_tensor(
-            np.stack([
-                s_avg1, v_avg1, texture_complexity1, contrast1,
-                s_avg2, v_avg2, texture_complexity2, contrast2,
-            ], axis=1).astype(np.float32),
-            dtype=torch.float32, device=vi.device,
-        )
+        feature = _extract_pair_attributes(vi, ir) if tiam_mode == "full" else None
 
         # Measure attributes on the original pixels; padding is only a model
         # shape requirement and must not change the exported field of view.
         vi, ir, original_size = pad_image_pair(vi, ir)
         with torch.no_grad():
-            fused = model(vi, ir, feature)
+            fused = model(vi, ir, feature, tiam_mode=tiam_mode)
             fused_img_Y = tensor2numpy(crop_to_original(fused, original_size))
 
             save_pic(fused_img_Y, save_path, img_name)
@@ -252,6 +262,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--dataset_path', type=str, required=True, help='test data root path')
     parser.add_argument('--weights_path', type=str, required=True, help='trusted local model checkpoint')
+    parser.add_argument('--tiam-mode', choices=('off', 'full'), default='off',
+                        help='inference TIAM mode (default: off, bypass all four scales)')
     parser.add_argument('--curvature', type=float, default=None, help='override the checkpoint curvature')
     parser.add_argument('--save_path', type=str, default='./results', help='output save image path')
     # parser.add_argument('--input_text', type=str, required=True, help='text control input')

@@ -25,7 +25,7 @@ def _load_attribute_tools(relative_path):
     tree = ast.parse(path.read_text(encoding='utf-8-sig'))
     names = {
         '_check_rgb_batch', 'mergy_RGB_to_HSV', 'rgb_to_gray',
-        'calculate_contrast', 'calculate_edge', '_texture_complexity',
+        'calculate_contrast', 'calculate_edge', '_texture_complexity', '_extract_pair_attributes',
     }
     namespace = {
         'np': np, 'torch': torch, 'cv2': cv2,
@@ -69,7 +69,7 @@ _test_tree, _test_tools = _load_attribute_tools('test_from_dataset.py')
 STAGE_EXTRACTORS = {
     'train': _stage_extractor(_utils_tree, _utils_tools, 'train_one_epoch'),
     'validation': _stage_extractor(_utils_tree, _utils_tools, 'evaluate'),
-    'test': _stage_extractor(_test_tree, _test_tools, 'main'),
+    'test': _test_tools['_extract_pair_attributes'],
 }
 calculate_contrast = _utils_tools['calculate_contrast']
 calculate_edge = _utils_tools['calculate_edge']

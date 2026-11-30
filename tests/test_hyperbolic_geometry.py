@@ -218,6 +218,18 @@ class HyperbolicModelTests(unittest.TestCase):
         self.assertEqual(details[3].ndim, 0)
         self.assertTrue(torch.isfinite(details[3]))
 
+    def test_off_bypasses_all_guidance_and_attribute_projections(self):
+        model = self.make_model(geometry.TEDFusion1).eval()
+        with (
+            torch.no_grad(),
+            patch.object(geometry, "shared_text_anchor", side_effect=AssertionError("built an anchor")),
+            patch.object(model, "_attribute_parts", side_effect=AssertionError("projected attributes")),
+            patch.object(geometry.FeatureWiseAffine, "forward", side_effect=AssertionError("ran TIAM")),
+        ):
+            output = model(self.a, self.b, tiam_mode="off")
+        self.assertEqual(output.shape, self.a.shape)
+        self.assertTrue(torch.isfinite(output).all())
+
     def test_full_attribute_dropout_uses_the_same_deployment_operator(self):
         model = self.make_model(geometry.TEDFusion).train()
         model.drop_prob = 1.0

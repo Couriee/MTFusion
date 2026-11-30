@@ -33,10 +33,12 @@ python train_fusion.py `
   --grad_clip_norm 1.0
 ```
 
-Validation now uses every full-size image pair by default (`--max_val_samples 0`)
-and runs the same attribute-only path as standalone inference. A positive cap
-selects deterministic samples across tasks rather than a filename prefix.
-Inference pads and crops to preserve source size, and exports absolute intensity.
+Training validation uses every full-size image pair by default (`--max_val_samples 0`)
+and uses full TIAM with image attributes. A positive cap selects deterministic
+samples across tasks rather than a filename prefix.
+Standalone inference bypasses TIAM by default (`--tiam-mode off`). Pass
+`--tiam-mode full` to run attribute-guided TIAM. Both modes preserve the source
+size and export absolute intensity.
 
 New checkpoints record experiment protocol version 2. Continue these experiments
 with `--resume`; omitted epoch, batch-size, sampling and optimizer settings are
