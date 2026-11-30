@@ -15,3 +15,5 @@ ViT-B-32.pt
 
 
 /GLCM_hyperbolic.log
+
+*.log
